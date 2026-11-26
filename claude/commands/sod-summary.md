@@ -19,6 +19,7 @@ The output JSON has these top-level keys:
 - `review_requests` — open PRs across all kaarbontech repos requesting my review (PRs I should review), each annotated with `my_review_requested_at`, `my_review_requested_at_is_fallback`, `days_waiting_on_me`, `business_days_waiting_on_me`
 - `project_board` — items on the KT Main board assigned to me, filtered to active (non-Done) statuses
 - `stale_issues` — top 5 open issues assigned to me that look like candidates for "is this actually done?" triage (already filtered for snoozed and recently-updated; scored by board status + activity pattern)
+- `board_hygiene` — suggested tidy-ups (see Step 5c): `close_candidates`, `to_in_progress`, `to_review_qa`, `parents_complete`, `not_on_board`, `in_progress_count`, `unsaved_work`, `leftover_worktrees`, `errors`. Each issue appears in at most one status list
 - `snooze_file` — path to the JSON file storing snooze decisions (`~/.claude/sod-issue-snooze.json`)
 
 Use this JSON for everything below. Only fetch extra data if something is genuinely missing — don't re-run individual `gh` commands that the script already covered.
@@ -165,6 +166,32 @@ After the priority list, if `stale_issues` is non-empty, offer the triage from S
 > "While you're drinking your coffee — N stale assigned issues worth a quick look. Want to triage them now, or skip for today?"
 
 Only proceed if the user agrees. If they decline, just note the count and move on. If they agree, walk through them one at a time using `AskUserQuestion` per issue, acting on each decision before moving to the next. Stop as soon as the user says they've had enough or all are done.
+
+## Step 5c — Board hygiene
+
+From `board_hygiene`, keep the KT Main board (project 111) truthful and protect local work. If `board_hygiene.errors` is non-empty, say so first: partial data must never read as "all tidy".
+
+**Unsaved work, always surface this, even if I skip the rest of the step.** For each `unsaved_work` entry, name the worktree, the branch, and what is at risk (uncommitted files, untracked files, unpushed commits). Work that only exists on this machine is the easiest thing for me to lose. An entry for someone else's branch (e.g. `dominic/...`) is likely a review checkout; say so rather than nagging.
+
+Then offer the rest: "N board tidy-ups and M leftover worktrees. Go through them now, or skip?" If I skip, move on.
+
+**Status moves, one multi-select `AskUserQuestion`** covering `to_review_qa` (→ "Review/QA") and `to_in_progress` (→ "In progress"). Each option label is `#N → <new status>`; the description holds the title, the issue URL and the evidence (PR URLs, branch or worktree names). Apply the ones I tick:
+
+```bash
+gh project item-edit 111 --owner kaarbontech --url <issue url> --field Status --value "<new status>"
+```
+
+**Close candidates, one `AskUserQuestion` per issue**, with the issue URL and the merged PR URL(s) in the question text. Read each merged PR's title first: a cross-repo PR (e.g. `puppet_secure`) may be one step of the work, not all of it.
+- `qa_pending: true` → don't offer close; note that it's waiting on QA and move on.
+- Options: **Close as completed** (`gh issue close <url> --reason completed --comment "Done in <PR URL>."`) / **Not done yet** / **Look first, decide later**.
+
+**Parents with all sub-issues closed** (`parents_complete`): ask per issue whether the parent is done too. Same options as close candidates.
+
+**Assigned but off the board** (`not_on_board`): list them and offer to set a status.
+
+**Too much in progress**: if `in_progress_count` > 3, list the In progress tickets and ask which have really stalled and should go back to "Ready to work on" or "Blocked".
+
+**Leftover worktrees** (`leftover_worktrees`, PR merged or closed, or issue closed): show a count per repo, then one multi-select of the `safe_to_remove: true` entries, labelled by worktree directory name. Run each ticked entry's `remove_command` exactly as given. It uses repo-tools for drains, which also drops the worktree's test schema. List `safe_to_remove: false` entries separately with what's at risk, and never remove those without an explicit, per-worktree yes. If there are more than four, offer "remove all safe ones" as the first option rather than listing each.
 
 ## Step 6 — Quick gut-check
 

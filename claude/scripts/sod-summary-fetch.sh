@@ -23,6 +23,7 @@
 #     project_board: [...],    # filtered to my non-Done items
 #     stale_issues: [...],     # top candidates for "is this actually done?" triage (top 5,
 #                              # scored, excludes recently-updated and currently-snoozed)
+#     board_hygiene: {...},    # suggested board/worktree tidy-ups; see sod-board-hygiene.sh
 #     snooze_file: "<path>"    # path to ~/.claude/sod-issue-snooze.json for the skill to update
 #   }
 #
@@ -69,6 +70,14 @@ echo '[]' > "$TMPDIR/prs.json"
 echo '[]' > "$TMPDIR/review_requests.json"
 echo '[]' > "$TMPDIR/assigned_issues.json"
 : > "$TMPDIR/board_nodes.ndjson"
+
+(
+  # Board hygiene (merged-but-open tickets, stale statuses, unsaved and leftover
+  # worktrees). Slowest fetch (~20s, mostly git fetch), so start it first.
+  "$(dirname "$0")/sod-board-hygiene.sh" > "$TMPDIR/board_hygiene.json" 2> "$TMPDIR/board_hygiene.stderr" \
+    || jq -n --arg e "$(head -c 500 "$TMPDIR/board_hygiene.stderr")" \
+         '{errors: ["sod-board-hygiene.sh failed: " + $e]}' > "$TMPDIR/board_hygiene.json"
+) &
 
 (
   if [[ -f "$HOME/.claude/worklog.md" ]]; then
@@ -345,6 +354,7 @@ jq -n \
   --argjson board "$BOARD_FILTERED" \
   --argjson pr_details "$PR_DETAILS" \
   --argjson stale_issues "$STALE_ISSUES" \
+  --slurpfile board_hygiene "$TMPDIR/board_hygiene.json" \
   '{
     today: $today,
     user: $user,
@@ -355,5 +365,6 @@ jq -n \
     review_requests: $review_requests,
     project_board: $board,
     stale_issues: $stale_issues,
+    board_hygiene: ($board_hygiene[0] // {errors: ["board_hygiene output missing"]}),
     snooze_file: $snooze_file
   }'
